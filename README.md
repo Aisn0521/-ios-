@@ -31,9 +31,12 @@ DataBridge/
 
 推送到 GitHub 的 `main` 分支后自动触发，也可在 Actions 页手动 `Run workflow`。
 
-1. 打开仓库的 **Actions** → `Build unsigned IPA` → 最近一次运行
-2. 页面底部 **Artifacts** 下载 `DataBridge-unsigned-ipa`（zip）
+1. 打开仓库 `Aisn0521/-ios-` 的 **Actions** → `Build unsigned IPA` → 最近一次运行
+2. 页面底部 **Artifacts** 下载 `DataBridge-unsigned-ipa-macos-15-intel`（zip；arm64 runner 排队紧张时用 intel 这个）
 3. 解压得到 `DataBridge-unsigned.ipa`
+
+> workflow 同时跑 `macos-15-intel` 和 `macos-latest` 两个 runner，任一成功即可；
+> macOS runner 免费额度排队可能较久，失败时先看注解是不是 `not acquired by Runner`（排队超时），重跑即可。
 
 若构建失败：下载 `build-log` artifact，把里面的报错贴回对话即可修。
 
