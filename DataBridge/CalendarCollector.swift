@@ -39,7 +39,7 @@ enum CalendarCollector {
 
         let remindersGranted = (try? await store.requestFullAccessToReminders()) ?? false
         if remindersGranted {
-            let predicate = EKEventStore.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
+            let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
             let reminders: [EKReminder] = await withCheckedContinuation { (continuation: CheckedContinuation<[EKReminder], Never>) in
                 let guardFlag = ResumeGuard()
                 store.fetchReminders(matching: predicate) { list in

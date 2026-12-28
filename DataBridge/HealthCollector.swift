@@ -173,7 +173,7 @@ enum HealthCollector {
                 sampleType: type,
                 predicate: predicate,
                 limit: 5000,
-                sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifiers.startDate, ascending: true)]
+                sortDescriptors: [NSSortDescriptor(key: "startDate", ascending: true)]
             ) { _, samples, _ in
                 if guardFlag.claim() {
                     continuation.resume(returning: (samples as? [HKQuantitySample]) ?? [])
@@ -191,7 +191,7 @@ enum HealthCollector {
                 sampleType: type,
                 predicate: predicate,
                 limit: 5000,
-                sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifiers.startDate, ascending: true)]
+                sortDescriptors: [NSSortDescriptor(key: "startDate", ascending: true)]
             ) { _, samples, _ in
                 if guardFlag.claim() {
                     continuation.resume(returning: (samples as? [HKCategorySample]) ?? [])
@@ -209,7 +209,7 @@ enum HealthCollector {
                 sampleType: HKObjectType.workoutType(),
                 predicate: predicate,
                 limit: 200,
-                sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifiers.startDate, ascending: false)]
+                sortDescriptors: [NSSortDescriptor(key: "startDate", ascending: false)]
             ) { _, samples, _ in
                 if guardFlag.claim() {
                     continuation.resume(returning: (samples as? [HKWorkout]) ?? [])
