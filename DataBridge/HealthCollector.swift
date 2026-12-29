@@ -7,19 +7,20 @@ enum HealthCollector {
         let unit: HKUnit
         let label: String
         let scale: Double
+        let cumulative: Bool
     }
 
     private static let quantitySpecs: [QuantitySpec] = [
-        QuantitySpec(id: .stepCount, unit: .count(), label: "count", scale: 1),
-        QuantitySpec(id: .heartRate, unit: HKUnit(from: "count/min"), label: "count/min", scale: 1),
-        QuantitySpec(id: .restingHeartRate, unit: HKUnit(from: "count/min"), label: "count/min", scale: 1),
-        QuantitySpec(id: .heartRateVariabilitySDNN, unit: .secondUnit(with: .milli), label: "ms", scale: 1),
-        QuantitySpec(id: .activeEnergyBurned, unit: .kilocalorie(), label: "kcal", scale: 1),
-        QuantitySpec(id: .basalEnergyBurned, unit: .kilocalorie(), label: "kcal", scale: 1),
-        QuantitySpec(id: .distanceWalkingRunning, unit: .meterUnit(with: .kilo), label: "km", scale: 1),
-        QuantitySpec(id: .bodyMass, unit: .gramUnit(with: .kilo), label: "kg", scale: 1),
-        QuantitySpec(id: .oxygenSaturation, unit: .percent(), label: "%", scale: 100),
-        QuantitySpec(id: .respiratoryRate, unit: HKUnit(from: "count/min"), label: "count/min", scale: 1)
+        QuantitySpec(id: .stepCount, unit: .count(), label: "count", scale: 1, cumulative: true),
+        QuantitySpec(id: .distanceWalkingRunning, unit: .meterUnit(with: .kilo), label: "km", scale: 1, cumulative: true),
+        QuantitySpec(id: .activeEnergyBurned, unit: .kilocalorie(), label: "kcal", scale: 1, cumulative: true),
+        QuantitySpec(id: .basalEnergyBurned, unit: .kilocalorie(), label: "kcal", scale: 1, cumulative: true),
+        QuantitySpec(id: .heartRate, unit: HKUnit(from: "count/min"), label: "count/min", scale: 1, cumulative: false),
+        QuantitySpec(id: .restingHeartRate, unit: HKUnit(from: "count/min"), label: "count/min", scale: 1, cumulative: false),
+        QuantitySpec(id: .heartRateVariabilitySDNN, unit: .secondUnit(with: .milli), label: "ms", scale: 1, cumulative: false),
+        QuantitySpec(id: .oxygenSaturation, unit: .percent(), label: "%", scale: 100, cumulative: false),
+        QuantitySpec(id: .respiratoryRate, unit: HKUnit(from: "count/min"), label: "count/min", scale: 1, cumulative: false),
+        QuantitySpec(id: .bodyMass, unit: .gramUnit(with: .kilo), label: "kg", scale: 1, cumulative: false)
     ]
 
     static func collect(days: Int) async -> [String: Any] {
@@ -59,41 +60,34 @@ enum HealthCollector {
         var result: [String: Any] = ["rangeDays": days]
         var metrics: [String: Any] = [:]
 
+        // 统计查询做跨来源去重：原始样本直接求和会把 iPhone 与 Apple Watch 重复计数
         for spec in quantitySpecs {
             guard let type = HKObjectType.quantityType(forIdentifier: spec.id) else { continue }
-            let samples = await quantitySamples(store: store, type: type, start: start, end: end)
-            guard !samples.isEmpty else { continue }
+            let options: HKStatisticsOptions = spec.cumulative
+                ? [.cumulativeSum]
+                : [.discreteAverage, .discreteMin, .discreteMax]
+            guard let stats = await statistics(store: store, type: type, start: start, end: end, options: options) else { continue }
 
-            var sum = 0.0
-            var minimum = Double.greatestFiniteMagnitude
-            var maximum = -Double.greatestFiniteMagnitude
-            for sample in samples {
-                let value = sample.quantity.doubleValue(for: spec.unit) * spec.scale
-                sum += value
-                minimum = Swift.min(minimum, value)
-                maximum = Swift.max(maximum, value)
+            var entry: [String: Any] = ["unit": spec.label]
+            if let sources = stats.sources, !sources.isEmpty {
+                entry["sources"] = sources.map { $0.name }
             }
-            let count = samples.count
-            var entry: [String: Any] = [
-                "count": count,
-                "sum": round2(sum),
-                "avg": round2(sum / Double(count)),
-                "min": round2(minimum),
-                "max": round2(maximum),
-                "unit": spec.label
-            ]
 
-            if spec.id == .stepCount {
-                var daily: [String: Double] = [:]
-                for sample in samples {
-                    let key = DayKey.string(sample.startDate)
-                    daily[key, default: 0] += sample.quantity.doubleValue(for: spec.unit)
+            if spec.cumulative {
+                guard let quantity = stats.sumQuantity() else { continue }
+                entry["sum"] = round2(quantity.doubleValue(for: spec.unit) * spec.scale)
+                if spec.id == .stepCount {
+                    entry["daily"] = await dailyStepCounts(store: store, type: type, start: start, end: end)
                 }
-                var dailyArray: [[String: Any]] = []
-                for key in daily.keys.sorted() {
-                    dailyArray.append(["date": key, "steps": Int((daily[key] ?? 0).rounded())])
+            } else {
+                guard let average = stats.averageQuantity() else { continue }
+                entry["avg"] = round2(average.doubleValue(for: spec.unit) * spec.scale)
+                if let quantity = stats.minimumQuantity() {
+                    entry["min"] = round2(quantity.doubleValue(for: spec.unit) * spec.scale)
                 }
-                entry["daily"] = dailyArray
+                if let quantity = stats.maximumQuantity() {
+                    entry["max"] = round2(quantity.doubleValue(for: spec.unit) * spec.scale)
+                }
             }
             metrics[spec.id.rawValue] = entry
         }
@@ -165,18 +159,46 @@ enum HealthCollector {
         return result
     }
 
-    private static func quantitySamples(store: HKHealthStore, type: HKQuantityType, start: Date, end: Date) async -> [HKQuantitySample] {
-        await withCheckedContinuation { (continuation: CheckedContinuation<[HKQuantitySample], Never>) in
+    private static func statistics(store: HKHealthStore, type: HKQuantityType, start: Date, end: Date, options: HKStatisticsOptions) async -> HKStatistics? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<HKStatistics?, Never>) in
             let guardFlag = ResumeGuard()
             let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
-            let query = HKSampleQuery(
-                sampleType: type,
-                predicate: predicate,
-                limit: 5000,
-                sortDescriptors: [NSSortDescriptor(key: "startDate", ascending: true)]
-            ) { _, samples, _ in
+            let query = HKStatisticsQuery(quantityType: type, quantitySamplePredicate: predicate, options: options) { _, stats, _ in
                 if guardFlag.claim() {
-                    continuation.resume(returning: (samples as? [HKQuantitySample]) ?? [])
+                    continuation.resume(returning: stats)
+                }
+            }
+            store.execute(query)
+        }
+    }
+
+    private static func dailyStepCounts(store: HKHealthStore, type: HKQuantityType, start: Date, end: Date) async -> [[String: Any]] {
+        await withCheckedContinuation { (continuation: CheckedContinuation<[[String: Any]], Never>) in
+            let guardFlag = ResumeGuard()
+            let calendar = Calendar.current
+            let anchor = calendar.startOfDay(for: start)
+            let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+            let query = HKStatisticsCollectionQuery(
+                quantityType: type,
+                quantitySamplePredicate: predicate,
+                options: .cumulativeSum,
+                anchorDate: anchor,
+                intervalComponents: DateComponents(day: 1)
+            )
+            query.initialResultsHandler = { _, collection, _ in
+                guard let collection = collection else {
+                    if guardFlag.claim() {
+                        continuation.resume(returning: [])
+                    }
+                    return
+                }
+                var daily: [[String: Any]] = []
+                collection.enumerateStatistics(from: start, to: end) { stats, _ in
+                    let sum = stats.sumQuantity()?.doubleValue(for: .count()) ?? 0
+                    daily.append(["date": DayKey.string(stats.startDate), "steps": Int(sum.rounded())])
+                }
+                if guardFlag.claim() {
+                    continuation.resume(returning: daily)
                 }
             }
             store.execute(query)
